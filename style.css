@@ -95,6 +95,10 @@ input, select {
   height: 100%;
   border: 0;
 }
+/* La vidéo est muette (le son vient de <audio>) : son bouton « muet » tromperait. */
+video::-webkit-media-controls-mute-button,
+video::-webkit-media-controls-volume-slider,
+video::-webkit-media-controls-volume-control-container { display: none !important; }
 .audio-pane {
   display: flex;
   align-items: flex-end;

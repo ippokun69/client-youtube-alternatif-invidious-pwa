@@ -181,18 +181,28 @@ function createCard(v) {
 /* =====================================================================
    4. LECTEUR
    Trois modes :
-   - 'video' : <video> natif, compatible PiP ;
-   - 'audio' : <audio> natif, continue écran éteint ;
+   - 'video' : <video> natif pour l'image, compatible PiP ;
+   - 'audio' : la même piste <audio>, sans l'image ;
    - 'embed' : iframe Invidious, secours si le flux direct est refusé.
      Le navigateur interdit de piloter la vidéo d'un iframe d'un autre
      domaine : dans ce mode, nos boutons PiP et arrière-plan sont inactifs.
+
+   Le son vient toujours de l'élément <audio> et la <video> est muette.
+   Chrome Android coupe les vidéos quand l'écran s'éteint, mais pas un
+   <audio> déjà en lecture : le son continue donc sans rien recharger.
    ===================================================================== */
 let current = null;            // vidéo en cours
 let mode = null;
 let loadId = 0;                // annule les chargements dépassés
-let handedOff = false;         // vrai si on est passé en audio automatiquement
+let split = false;             // vrai si le son vient de <audio>
+let wantPlay = false;          // l'utilisateur veut-il que ça joue ?
+let buffering = false;         // son suspendu le temps que l'image charge
+let ignoreWaiting = false;     // l'image se recale : ne pas couper le son
+let lastPause = -Infinity;
+let lastAlign = -Infinity;
 
-const activeMedia = () => (mode === 'audio' ? audio : video);
+/** Élément qui donne la position de lecture. */
+const master = () => (split ? audio : video);
 
 /** Flux relayé par l'instance (local=true) : pas d'appel direct à Google. */
 const streamUrl = (id, itag) => `${instance}/latest_version?id=${id}&itag=${itag}&local=true`;
@@ -230,46 +240,160 @@ function showMode(next) {
   if (next !== 'embed') $('embed-pane').replaceChildren();
   $('btn-audio').setAttribute('aria-pressed', String(next === 'audio'));
   $('btn-embed').setAttribute('aria-pressed', String(next === 'embed'));
-  $('btn-pip').disabled = next === 'embed' || !document.pictureInPictureEnabled;
+  $('btn-pip').disabled = next === 'embed';
 }
 
-/** Lance la lecture native (vidéo ou audio) à la position donnée. */
-async function playNative(next, position = 0, autoplay = true) {
-  const id = ++loadId;
-  const media = next === 'audio' ? audio : video;
-  const other = next === 'audio' ? video : audio;
-  if (next === 'audio' && document.pictureInPictureElement) {
-    document.exitPictureInPicture().catch(() => {});
-  }
-  unload(other);
-  showMode(next);
-  setStatus($('player-status'), 'Chargement…');
-
-  for (const itag of next === 'audio' ? AUDIO_ITAGS : VIDEO_ITAGS) {
+/** Essaie plusieurs formats ; renvoie vrai dès que l'un d'eux se charge. */
+async function loadFirst(media, itags, id) {
+  for (const itag of itags) {
+    if (id !== loadId) return false;
     try {
       await loadMedia(media, streamUrl(current.id, itag));
-      if (id !== loadId) return false;
-      if (position > 0) media.currentTime = position;
-      setStatus($('player-status'), '');
-      // Le navigateur peut refuser l'autoplay : l'utilisateur appuie alors sur lecture.
-      if (autoplay) await media.play().catch(() => {});
       return id === loadId;
-    } catch {
-      if (id !== loadId) return false;
-    }
+    } catch { /* format suivant */ }
   }
-  unload(media);
-  playEmbed('Cette instance refuse le flux direct : lecture dans le lecteur Invidious, sans mode audio ni fenêtre flottante. Essayez une autre instance dans les réglages.', position);
   return false;
 }
+
+function resetMedia() {
+  split = false;
+  buffering = false;
+  ignoreWaiting = false;
+  unload(video);
+  unload(audio);
+  video.muted = false;
+}
+
+/** Charge l'image et le son en parallèle, puis lance la lecture. */
+async function playNative(position = 0) {
+  const id = ++loadId;
+  resetMedia();
+  wantPlay = true;
+  showMode('video');
+  $('btn-audio').disabled = true;
+  setStatus($('player-status'), 'Chargement…');
+
+  const audioReady = loadFirst(audio, AUDIO_ITAGS, id);
+  const videoReady = await loadFirst(video, VIDEO_ITAGS, id);
+  if (id !== loadId) return;
+  if (!videoReady) {
+    playEmbed('Cette instance refuse le flux direct : lecture dans le lecteur Invidious, sans mode audio ni fenêtre flottante. Essayez une autre instance dans les réglages.', position);
+    return;
+  }
+  if (position > 0) video.currentTime = position;
+  setStatus($('player-status'), '');
+  // En attendant la piste audio, la vidéo joue avec son propre son.
+  // Si l'autoplay est refusé, l'utilisateur appuie sur lecture.
+  if (wantPlay && !document.hidden) video.play().catch(() => { wantPlay = false; });
+
+  const ok = await audioReady;
+  if (id !== loadId) return;
+  if (!ok) {
+    unload(audio);
+    setStatus($('player-status'), 'Piste audio indisponible : le son s\'arrêtera écran éteint.');
+    return;
+  }
+  audio.currentTime = video.currentTime;
+  audio.playbackRate = video.playbackRate;
+  split = true;
+  $('btn-audio').disabled = false;
+  if (!wantPlay) { video.muted = true; return; }
+  try {
+    await audio.play();
+    if (id === loadId) video.muted = true;   // muet seulement une fois le relais pris
+  } catch {
+    if (id === loadId && audio.paused) video.muted = true;
+  }
+}
+
+/** Recale l'image sur le son, sans interrompre le son. */
+function alignVideo() {
+  if (Math.abs(video.currentTime - audio.currentTime) < 0.25) return;
+  ignoreWaiting = true;
+  lastAlign = performance.now();
+  video.currentTime = audio.currentTime;
+}
+
+function setAudioMode(on) {
+  if (!split) return;
+  if (on) {
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    showMode('audio');         // avant pause() : la pause de l'image n'arrête pas le son
+    video.pause();
+    if (wantPlay) audio.play().catch(() => {});
+  } else {
+    showMode('video');
+    alignVideo();
+    if (wantPlay) video.play().catch(() => {});
+  }
+}
+
+function resume() {
+  wantPlay = true;
+  buffering = false;
+  if (split) audio.play().catch(() => {});
+  if (mode === 'video' && (!document.hidden || document.pictureInPictureElement)) {
+    if (split) alignVideo();
+    video.play().catch(() => {});
+  }
+}
+
+function pauseAll() {
+  wantPlay = false;
+  audio.pause();
+  video.pause();
+}
+
+/* --- Synchronisation : les commandes de la vidéo pilotent aussi le son --- */
+const synced = () => split && mode === 'video';
+
+video.addEventListener('play', () => {
+  wantPlay = true;
+  if (synced() && audio.paused && !audio.ended) audio.play().catch(() => {});
+});
+video.addEventListener('pause', () => {
+  // Page masquée : c'est Chrome qui coupe l'image, le son doit continuer.
+  if (mode !== 'video' || document.hidden || !video.paused) return;
+  wantPlay = false;
+  lastPause = performance.now();
+  if (split) audio.pause();
+});
+video.addEventListener('seeking', () => {
+  if (synced() && !ignoreWaiting && Math.abs(video.currentTime - audio.currentTime) > 0.3) {
+    audio.currentTime = video.currentTime;
+  }
+});
+video.addEventListener('waiting', () => {
+  if (!synced() || document.hidden || ignoreWaiting) return;
+  buffering = true;
+  audio.pause();
+});
+video.addEventListener('playing', () => {
+  ignoreWaiting = false;
+  if (!synced() || !buffering) return;
+  buffering = false;
+  audio.currentTime = video.currentTime;
+  if (wantPlay) audio.play().catch(() => {});
+});
+video.addEventListener('ratechange', () => { audio.playbackRate = video.playbackRate; });
+video.addEventListener('timeupdate', () => {
+  if (!synced() || video.paused || video.seeking || audio.paused || audio.seeking) return;
+  if (performance.now() - lastAlign > 5000) alignVideo();
+});
+audio.addEventListener('play', () => { if (split) wantPlay = true; });
+audio.addEventListener('pause', () => {
+  // Pause venue d'ailleurs : casque débranché, appel, commandes du mode audio…
+  if (!split || buffering || audio.ended || !audio.paused) return;
+  wantPlay = false;
+  if (mode === 'video') video.pause();
+});
 
 /** Lecteur de secours : iframe de l'instance. */
 function playEmbed(message = '', position = 0) {
   ++loadId;
-  handedOff = false;
-  unload(video);
-  unload(audio);
+  resetMedia();
   showMode('embed');
+  $('btn-audio').disabled = true;
   const frame = el('iframe');
   frame.title = current.title;
   frame.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
@@ -287,7 +411,6 @@ function openVideo(v, pushHistory = true) {
     else history.pushState(v, '', url);
   }
   current = v;
-  handedOff = false;
   $('player').hidden = false;
   $('player-title').textContent = v.title;
   $('player-author').textContent = v.author || '';
@@ -298,16 +421,15 @@ function openVideo(v, pushHistory = true) {
   window.scrollTo({ top: 0 });
   // Un direct n'a pas de fichier 360p : on va droit au lecteur Invidious.
   if (v.live) playEmbed();
-  else playNative('video');
+  else playNative();
 }
 
 function closePlayer() {
   ++loadId;
   current = null;
-  handedOff = false;
+  wantPlay = false;
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
-  unload(video);
-  unload(audio);
+  resetMedia();
   $('embed-pane').replaceChildren();
   $('player').hidden = true;
   setStatus($('player-status'), '');
@@ -319,51 +441,51 @@ function closePlayer() {
    5. PICTURE-IN-PICTURE
    ===================================================================== */
 async function togglePiP() {
-  if (!document.pictureInPictureEnabled || !current) return;
-  try {
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture();
-      return;
-    }
-    if (mode === 'audio') {
-      handedOff = false;
-      if (!(await playNative('video', audio.currentTime))) return;
-    }
-    if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
-      setStatus($('player-status'), 'La vidéo charge encore, réessayez dans un instant.');
-      return;
-    }
-    await video.requestPictureInPicture();
-  } catch {
-    // Chrome exige un appui récent ; il peut expirer pendant un chargement.
-    setStatus($('player-status'), 'Appuyez de nouveau sur « Fenêtre flottante » pour l\'ouvrir.');
+  if (!current || mode === 'embed') return;
+  if (document.pictureInPictureElement) {
+    document.exitPictureInPicture().catch(() => {});
+    return;
   }
+  if (mode === 'audio') setAudioMode(false);
+  if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+    setStatus($('player-status'), 'La vidéo charge encore, réessayez dans un instant.');
+    return;
+  }
+  let reason = 'non pris en charge par ce navigateur';
+  if (document.pictureInPictureEnabled) {
+    try {
+      await video.requestPictureInPicture();
+      setStatus($('player-status'), '');
+      return;
+    } catch (err) {
+      reason = `${err.name} : ${err.message}`;
+      console.warn('PiP :', err);
+    }
+  }
+  // Plan B : Chrome Android transforme lui-même une vidéo en plein écran
+  // en fenêtre flottante quand on revient à l'écran d'accueil.
+  setStatus($('player-status'),
+    `Fenêtre flottante refusée (${reason}). Mettez la vidéo en plein écran puis revenez à l'accueil du téléphone. Vérifiez aussi l'autorisation « Picture-in-picture » de Chrome dans les réglages Android.`);
+  video.requestFullscreen?.().catch(() => {});
 }
 
 /* =====================================================================
    6. LECTURE EN ARRIÈRE-PLAN
-   Chrome Android met en pause un <video> dès que la page est masquée,
-   mais laisse jouer un <audio>. On bascule donc la lecture sur <audio>
-   au moment du masquage, puis on revient à la vidéo au retour.
+   Le son joue déjà dans <audio> : il suffit de ne pas l'arrêter quand la
+   page est masquée, puis de recaler l'image au retour.
    ===================================================================== */
-let lastPause = -Infinity;
-video.addEventListener('pause', () => { lastPause = performance.now(); });
-
 document.addEventListener('visibilitychange', () => {
-  if (!current) return;
-
+  if (!current || !split) return;
   if (document.hidden) {
-    if (mode !== 'video' || document.pictureInPictureElement) return;
-    // Selon l'appareil, Chrome met la vidéo en pause juste avant l'événement.
-    const wasPlaying = !video.ended && video.currentTime > 0 &&
-      (!video.paused || performance.now() - lastPause < 300);
-    if (!wasPlaying) return;
-    handedOff = true;
-    playNative('audio', video.currentTime);
-  } else if (handedOff && mode === 'audio') {
-    handedOff = false;
-    // Respecte une pause faite depuis la notification ou l'écran verrouillé.
-    playNative('video', audio.currentTime, !audio.paused);
+    // Selon l'appareil, Chrome coupe la vidéo juste avant cet événement :
+    // une pause aussi récente ne vient pas de l'utilisateur.
+    if (performance.now() - lastPause < 300) wantPlay = true;
+    buffering = false;
+    if (wantPlay && audio.paused && !audio.ended) audio.play().catch(() => {});
+  } else if (mode === 'video') {
+    alignVideo();
+    if (wantPlay) video.play().catch(() => {});
+    else video.pause();
   }
 });
 
@@ -378,16 +500,20 @@ function updateMediaSession() {
 }
 
 if ('mediaSession' in navigator) {
+  const seekTo = (time) => {
+    master().currentTime = time;
+    if (synced()) alignVideo();
+  };
   const seekBy = (delta) => {
-    const m = activeMedia();
-    m.currentTime = Math.min(Math.max(0, m.currentTime + delta), m.duration || Infinity);
+    const m = master();
+    seekTo(Math.min(Math.max(0, m.currentTime + delta), m.duration || Infinity));
   };
   const handlers = {
-    play: () => activeMedia().play().catch(() => {}),
-    pause: () => activeMedia().pause(),
+    play: resume,
+    pause: pauseAll,
     seekbackward: (d) => seekBy(-(d.seekOffset || 10)),
     seekforward: (d) => seekBy(d.seekOffset || 10),
-    seekto: (d) => { activeMedia().currentTime = d.seekTime; },
+    seekto: (d) => seekTo(d.seekTime),
   };
   for (const [action, handler] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* action non gérée */ }
@@ -444,15 +570,11 @@ $('search-form').addEventListener('submit', (e) => {
 });
 $('btn-more').addEventListener('click', () => search(query, page + 1));
 
-$('btn-audio').addEventListener('click', () => {
-  handedOff = false;
-  if (mode === 'audio') playNative('video', audio.currentTime);
-  else playNative('audio', video.currentTime || 0);
-});
+$('btn-audio').addEventListener('click', () => setAudioMode(mode !== 'audio'));
 $('btn-pip').addEventListener('click', togglePiP);
 $('btn-embed').addEventListener('click', () => {
-  if (mode === 'embed') playNative('video');
-  else playEmbed('', activeMedia().currentTime || 0);
+  if (mode === 'embed') playNative();
+  else playEmbed('', master().currentTime || 0);
 });
 $('btn-close').addEventListener('click', () => {
   if (history.state?.id) history.back();   // déclenche popstate, qui ferme le lecteur

@@ -2,7 +2,7 @@
 /* Service worker : garde l'interface disponible hors ligne.
    Réseau d'abord, cache en secours : vos mises à jour arrivent tout de suite.
    Les requêtes vers Invidious (API, vidéos) ne sont jamais interceptées. */
-const CACHE = 'litetube-v1';
+const CACHE = 'litetube-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'script.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

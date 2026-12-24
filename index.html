@@ -37,9 +37,9 @@
       <div id="stage" class="stage">
         <!-- 1. Lecteur natif : le seul qui permette PiP et arrière-plan -->
         <video id="video" controls playsinline preload="auto"></video>
-        <!-- 2. Mode audio : Android ne coupe pas un élément <audio> écran éteint -->
+        <!-- 2. Mode audio : Android ne coupe pas un élément <audio> écran éteint (il porte aussi le son du mode vidéo) -->
         <div id="audio-pane" class="audio-pane" hidden>
-          <audio id="audio" controls preload="none"></audio>
+          <audio id="audio" controls preload="auto"></audio>
         </div>
         <!-- 3. Secours : l'iframe Invidious est insérée ici par script.js -->
         <div id="embed-pane" class="embed-pane" hidden></div>
