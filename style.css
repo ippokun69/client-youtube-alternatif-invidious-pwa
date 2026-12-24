@@ -78,6 +78,18 @@ input, select {
 }
 .search { display: flex; flex: 1; gap: 8px; min-width: 0; }
 
+/* ===== Onglets ===== */
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 0 16px 16px;
+}
+.tabs .btn { padding: 0 8px; background: none; color: var(--muted); }
+.tabs .btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+
 /* ===== Lecteur ===== */
 .player { max-width: 960px; margin: 0 auto 24px; }
 .stage {
@@ -116,7 +128,7 @@ video::-webkit-media-controls-volume-control-container { display: none !importan
 .status.error { color: var(--error); }
 
 /* ===== Grille de résultats ===== */
-.grid { display: grid; gap: 20px 16px; grid-template-columns: 1fr; }
+.grid { display: grid; align-items: start; gap: 20px 16px; grid-template-columns: 1fr; }
 .card {
   display: block;
   width: 100%;
@@ -149,6 +161,13 @@ video::-webkit-media-controls-volume-control-container { display: none !importan
   font-size: .8rem;
   font-variant-numeric: tabular-nums;
 }
+.progress { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--accent); }
+.card-wrap { position: relative; }
+.card-title, .card-meta { padding-right: 52px; }     /* place du bouton d'action */
+.card-action { position: absolute; right: 0; bottom: 0; background: none; color: var(--muted); }
+.card-action[aria-pressed="true"] { background: none; color: var(--accent); }
+.card-action[aria-pressed="true"] svg { fill: currentColor; }
+.btn-clear { margin-bottom: 16px; }
 .card-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -179,6 +198,8 @@ dialog input, dialog select { background: var(--bg); }
 
 /* ===== Écrans plus larges ===== */
 @media (min-width: 560px) {
+  .tabs { display: flex; }
+  .tabs .btn { padding: 0 16px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
   .player-actions { display: flex; flex-wrap: wrap; }
 }

@@ -22,7 +22,7 @@
   <header class="topbar">
     <form id="search-form" class="search" role="search">
       <input id="search-input" type="search" name="q" enterkeyhint="search"
-             placeholder="Rechercher ou coller un lien" autocomplete="off"
+             placeholder="Titre ou lien" autocomplete="off"
              aria-label="Rechercher une vidéo ou coller un lien YouTube">
       <button type="submit" class="btn btn-primary">Chercher</button>
     </form>
@@ -30,6 +30,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
     </button>
   </header>
+
+  <nav class="tabs" aria-label="Sections">
+    <button id="tab-search" class="btn" type="button" aria-pressed="true">Recherche</button>
+    <button id="tab-favorites" class="btn" type="button" aria-pressed="false">Favoris</button>
+    <button id="tab-history" class="btn" type="button" aria-pressed="false">Historique</button>
+  </nav>
 
   <main>
     <!-- ===== Lecteur (masqué tant qu'aucune vidéo n'est choisie) ===== -->
@@ -53,6 +59,8 @@
       <div class="player-actions">
         <button id="btn-audio" class="btn" type="button" aria-pressed="false">Mode audio</button>
         <button id="btn-pip" class="btn" type="button">Fenêtre flottante</button>
+        <button id="btn-fav" class="btn" type="button" aria-pressed="false">Favori</button>
+        <button id="btn-quality" class="btn" type="button">Qualité : 720p</button>
         <button id="btn-embed" class="btn" type="button" aria-pressed="false">Lecteur Invidious</button>
         <button id="btn-close" class="btn" type="button">Fermer</button>
       </div>
@@ -60,10 +68,19 @@
     </section>
 
     <!-- ===== Résultats ===== -->
+    <section id="search-view" aria-label="Recherche">
     <p id="search-status" class="status" role="status">Cherchez une vidéo, ou collez un lien YouTube pour la lire directement.</p>
     <a id="search-fallback" class="btn" target="_blank" rel="noopener noreferrer" hidden>Chercher sur le site de l'instance</a>
     <div id="results" class="grid"></div>
     <button id="btn-more" class="btn btn-more" type="button" hidden>Plus de résultats</button>
+    </section>
+
+    <!-- ===== Favoris et historique (enregistrés sur l'appareil) ===== -->
+    <section id="library-view" aria-label="Bibliothèque" hidden>
+      <p id="library-status" class="status" role="status"></p>
+      <button id="btn-clear" class="btn btn-clear" type="button" hidden>Effacer l'historique</button>
+      <div id="library" class="grid"></div>
+    </section>
   </main>
 
   <!-- ===== Réglages ===== -->

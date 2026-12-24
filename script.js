@@ -17,8 +17,13 @@ const DIRECTORY = 'https://api.invidious.io/instances.json';
 const API_TIMEOUT = 8000;      // ms avant d'essayer l'instance suivante
 const STREAM_TIMEOUT = 15000;  // ms avant de passer au lecteur de secours
 
-// Formats YouTube (« itag ») : 18 = MP4 360p avec son, 140 = audio M4A seul.
-// 18 est le seul format courant qui réunit image et son dans un même fichier.
+const HD_TIMEOUT = 10000;      // ms accordées au 720p avant de se rabattre sur le 360p
+const STALL_TIMEOUT = 10000;   // ms de blocage en 720p avant de passer en 360p
+
+// Formats YouTube (« itag ») :
+// 136 / 298 = MP4 720p (30 / 60 images/s) SANS son, 18 = MP4 360p avec son,
+// 140 = audio M4A seul.
+const HD_ITAGS = [136, 298];
 const VIDEO_ITAGS = [18];
 const AUDIO_ITAGS = [140, 18];
 
@@ -33,6 +38,15 @@ const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* navigation privée */ } },
 };
+
+/** Listes enregistrées sur l'appareil (favoris, historique). */
+function readList(key) {
+  try {
+    const list = JSON.parse(store.get(key));
+    return Array.isArray(list) ? list.filter((v) => /^[\w-]{11}$/.test(v?.id)) : [];
+  } catch { return []; }
+}
+const saveList = (key, list) => store.set(key, JSON.stringify(list));
 
 let instance = store.get('instance') || DEFAULT_INSTANCES[0];
 
@@ -109,6 +123,7 @@ function parseVideoId(text) {
 async function search(newQuery, nextPage = 1) {
   const id = ++searchId;
   query = newQuery;
+  showView('search');
   $('btn-more').hidden = true;
   $('search-fallback').hidden = true;
   if (nextPage === 1) { $('results').replaceChildren(); seen.clear(); }
@@ -121,7 +136,10 @@ async function search(newQuery, nextPage = 1) {
     const videos = items.filter((v) =>
       v.type === 'video' && /^[\w-]{11}$/.test(v.videoId) && !seen.has(v.videoId));
     videos.forEach((v) => seen.add(v.videoId));
-    $('results').append(...videos.map(createCard));
+    $('results').append(...videos.map((v) => createCard({
+      id: v.videoId, title: v.title, author: v.author, live: !!v.liveNow,
+      length: v.lengthSeconds, views: v.viewCount,
+    })));
     $('btn-more').hidden = videos.length === 0;
     setStatus($('search-status'),
       videos.length ? '' : nextPage === 1 ? 'Aucun résultat pour cette recherche.' : 'Fin des résultats.');
@@ -152,30 +170,163 @@ function el(tag, className, text) {
   return node;
 }
 
-function createCard(v) {
+const HEART = 'M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.4-7 10-7 10z';
+const CROSS = 'M7 7l10 10M17 7L7 17';
+
+function iconButton(path, label) {
+  const btn = el('button', 'btn btn-icon card-action');
+  btn.type = 'button';
+  btn.setAttribute('aria-label', label);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const shape = document.createElementNS(ns, 'path');
+  shape.setAttribute('d', path);
+  svg.append(shape);
+  btn.append(svg);
+  return btn;
+}
+
+/** Carte d'une vidéo. Dans l'historique, le cœur est remplacé par « retirer ». */
+function createCard(v, inHistory = false) {
+  const wrap = el('div', 'card-wrap');
   const card = el('button', 'card');
   card.type = 'button';
 
   const thumb = el('span', 'thumb');
   const img = el('img');
-  img.src = thumbnail(v.videoId);
+  img.src = thumbnail(v.id);
   img.alt = '';
   img.loading = 'lazy';
   thumb.append(img);
-  if (v.liveNow) thumb.append(el('span', 'duration', 'En direct'));
-  else if (v.lengthSeconds > 0) thumb.append(el('span', 'duration', formatDuration(v.lengthSeconds)));
+  if (v.live) thumb.append(el('span', 'duration', 'En direct'));
+  else if (v.length > 0) thumb.append(el('span', 'duration', formatDuration(v.length)));
+  if (v.pos > 0 && v.length > 0) {
+    const bar = el('span', 'progress');
+    bar.style.width = `${Math.min(100, (v.pos / v.length) * 100)}%`;
+    thumb.append(bar);
+  }
 
-  const views = v.viewCount > 0
-    ? `${new Intl.NumberFormat('fr', { notation: 'compact' }).format(v.viewCount)} vues` : '';
+  const views = v.views > 0
+    ? `${new Intl.NumberFormat('fr', { notation: 'compact' }).format(v.views)} vues` : '';
   card.append(
     thumb,
     el('span', 'card-title', v.title),
     el('span', 'card-meta', [v.author, views].filter(Boolean).join(' · ')),
   );
   card.addEventListener('click', () => openVideo({
-    id: v.videoId, title: v.title, author: v.author, live: !!v.liveNow,
+    id: v.id, title: v.title, author: v.author, live: !!v.live, length: v.length,
   }));
-  return card;
+
+  let action;
+  if (inHistory) {
+    action = iconButton(CROSS, `Retirer de l'historique : ${v.title}`);
+    action.addEventListener('click', () => {
+      saveList('history', readList('history').filter((h) => h.id !== v.id));
+      renderLibrary();
+    });
+  } else {
+    action = iconButton(HEART, `Favori : ${v.title}`);
+    action.dataset.fav = v.id;
+    action.setAttribute('aria-pressed', String(isFavorite(v.id)));
+    action.addEventListener('click', () => toggleFavorite(v));
+  }
+  wrap.append(card, action);
+  return wrap;
+}
+
+/* =====================================================================
+   3 bis. FAVORIS ET HISTORIQUE
+   Tout reste dans le navigateur (localStorage) : rien n'est envoyé ailleurs.
+   ===================================================================== */
+const HISTORY_MAX = 200;
+let view = 'search';
+
+const isFavorite = (id) => readList('favorites').some((f) => f.id === id);
+
+function toggleFavorite(v) {
+  const list = readList('favorites');
+  const kept = list.filter((f) => f.id !== v.id);
+  if (kept.length === list.length) {
+    kept.unshift({ id: v.id, title: v.title, author: v.author, live: v.live, length: v.length });
+    // Demande au navigateur de ne pas effacer ces données s'il manque de place.
+    navigator.storage?.persist?.().catch(() => {});
+  }
+  saveList('favorites', kept);
+  updateFavoriteButtons();
+  if (view === 'favorites') renderLibrary();
+}
+
+function updateFavoriteButtons() {
+  const ids = new Set(readList('favorites').map((f) => f.id));
+  document.querySelectorAll('[data-fav]').forEach((btn) =>
+    btn.setAttribute('aria-pressed', String(ids.has(btn.dataset.fav))));
+  if (current) $('btn-fav').setAttribute('aria-pressed', String(ids.has(current.id)));
+}
+
+/** Place la vidéo en tête de l'historique en gardant sa position. */
+function addToHistory(v) {
+  const list = readList('history');
+  const old = list.find((h) => h.id === v.id);
+  const entry = { id: v.id, title: v.title, author: v.author, live: v.live, length: v.length || old?.length, pos: old?.pos || 0 };
+  saveList('history', [entry, ...list.filter((h) => h.id !== v.id)].slice(0, HISTORY_MAX));
+}
+
+/** Position où reprendre ; 0 si à peine commencée ou presque finie. */
+function savedPosition(id) {
+  const h = readList('history').find((x) => x.id === id);
+  return h && h.pos > 10 && (!h.length || h.pos < h.length - 15) ? h.pos : 0;
+}
+
+let lastSave = 0;
+function saveProgress() {
+  if (!current || !positionReady || mode === 'embed') return;
+  const list = readList('history');
+  const entry = list.find((h) => h.id === current.id);
+  if (!entry) return;          // retirée de l'historique pendant la lecture
+  entry.pos = Math.floor(master().currentTime);
+  if (Number.isFinite(master().duration)) entry.length = Math.round(master().duration);
+  saveList('history', list);
+  lastSave = performance.now();
+}
+
+function showView(next) {
+  view = next;
+  for (const name of ['search', 'favorites', 'history']) {
+    $(`tab-${name}`).setAttribute('aria-pressed', String(name === next));
+  }
+  $('search-view').hidden = next !== 'search';
+  $('library-view').hidden = next === 'search';
+  renderLibrary();
+}
+
+function renderLibrary() {
+  const list = view === 'search' ? [] : readList(view);
+  $('library').replaceChildren(...list.map((v) => createCard(v, view === 'history')));
+  $('btn-clear').hidden = view !== 'history' || !list.length;
+  setStatus($('library-status'), list.length ? '' : view === 'favorites'
+    ? 'Aucun favori. Touchez le cœur d\'une vidéo pour la garder ici.'
+    : 'Les vidéos que vous regardez apparaîtront ici, avec la reprise là où vous étiez.');
+}
+
+/** Retrouve le titre d'une vidéo ouverte par lien. */
+async function resolveTitle(id) {
+  try {
+    const found = (await api(`/search?q=${id}&type=video`)).find((v) => v.videoId === id);
+    if (!found) return;
+    const info = { title: found.title, author: found.author, length: found.lengthSeconds };
+    for (const key of ['favorites', 'history']) {
+      const list = readList(key);
+      const entry = list.find((v) => v.id === id);
+      if (entry) { Object.assign(entry, info); saveList(key, list); }
+    }
+    if (current?.id !== id) return;
+    Object.assign(current, info);
+    delete current.unresolved;
+    history.replaceState({ ...current }, '');
+    showInfo();
+  } catch { /* le titre provisoire reste affiché */ }
 }
 
 /* =====================================================================
@@ -198,6 +349,9 @@ let split = false;             // vrai si le son vient de <audio>
 let wantPlay = false;          // l'utilisateur veut-il que ça joue ?
 let buffering = false;         // son suspendu le temps que l'image charge
 let ignoreWaiting = false;     // l'image se recale : ne pas couper le son
+let hd = false;                // l'image affichée est-elle en 720p ?
+let positionReady = false;     // vrai quand la position de lecture est fiable
+let stallTimer = 0;
 let lastPause = -Infinity;
 let lastAlign = -Infinity;
 
@@ -214,7 +368,7 @@ function unload(media) {
 }
 
 /** Charge une URL dans un élément média ; rejette si erreur ou délai dépassé. */
-function loadMedia(media, url) {
+function loadMedia(media, url, timeout = STREAM_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const finish = (fn, arg) => {
       clearTimeout(timer);
@@ -224,7 +378,7 @@ function loadMedia(media, url) {
     };
     const ok = () => finish(resolve);
     const ko = () => finish(reject, new Error('flux indisponible'));
-    const timer = setTimeout(ko, STREAM_TIMEOUT);
+    const timer = setTimeout(ko, timeout);
     media.addEventListener('loadedmetadata', ok);
     media.addEventListener('error', ko);
     media.src = url;
@@ -244,18 +398,29 @@ function showMode(next) {
 }
 
 /** Essaie plusieurs formats ; renvoie vrai dès que l'un d'eux se charge. */
-async function loadFirst(media, itags, id) {
+async function loadFirst(media, itags, id, budget = Infinity) {
+  const start = performance.now();
   for (const itag of itags) {
-    if (id !== loadId) return false;
+    const left = budget - (performance.now() - start);
+    if (id !== loadId || left <= 0) return false;
     try {
-      await loadMedia(media, streamUrl(current.id, itag));
+      await loadMedia(media, streamUrl(current.id, itag), Math.min(left, STREAM_TIMEOUT));
       return id === loadId;
     } catch { /* format suivant */ }
   }
   return false;
 }
 
+const wantsHd = () => store.get('quality') !== '360';
+
+function updateQualityButton() {
+  $('btn-quality').textContent = `Qualité : ${hd ? '720p' : '360p'}`;
+}
+
 function resetMedia() {
+  clearTimeout(stallTimer);
+  positionReady = false;
+  hd = false;
   split = false;
   buffering = false;
   ignoreWaiting = false;
@@ -265,23 +430,30 @@ function resetMedia() {
 }
 
 /** Charge l'image et le son en parallèle, puis lance la lecture. */
-async function playNative(position = 0) {
+async function playNative(position = 0, { tryHd = wantsHd(), autoplay = true, note = '' } = {}) {
   const id = ++loadId;
   resetMedia();
-  wantPlay = true;
+  wantPlay = autoplay;
   showMode('video');
   $('btn-audio').disabled = true;
+  $('btn-quality').disabled = true;
   setStatus($('player-status'), 'Chargement…');
 
   const audioReady = loadFirst(audio, AUDIO_ITAGS, id);
-  const videoReady = await loadFirst(video, VIDEO_ITAGS, id);
+  // Le 720p n'a pas de son : il ne sert que si la piste audio se charge aussi.
+  if (tryHd && await loadFirst(video, HD_ITAGS, id, HD_TIMEOUT)) hd = await audioReady;
   if (id !== loadId) return;
-  if (!videoReady) {
+  if (!hd && !(await loadFirst(video, VIDEO_ITAGS, id))) {
+    if (id !== loadId) return;
     playEmbed('Cette instance refuse le flux direct : lecture dans le lecteur Invidious, sans mode audio ni fenêtre flottante. Essayez une autre instance dans les réglages.', position);
     return;
   }
+  updateQualityButton();
+  $('btn-quality').disabled = false;
+  if (tryHd && !hd && !note) note = '720p indisponible pour cette vidéo : lecture en 360p.';
   if (position > 0) video.currentTime = position;
-  setStatus($('player-status'), '');
+  positionReady = true;
+  setStatus($('player-status'), note);
   // En attendant la piste audio, la vidéo joue avec son propre son.
   // Si l'autoplay est refusé, l'utilisateur appuie sur lecture.
   if (wantPlay && !document.hidden) video.play().catch(() => { wantPlay = false; });
@@ -293,7 +465,7 @@ async function playNative(position = 0) {
     setStatus($('player-status'), 'Piste audio indisponible : le son s\'arrêtera écran éteint.');
     return;
   }
-  audio.currentTime = video.currentTime;
+  audio.currentTime = video.currentTime || position;
   audio.playbackRate = video.playbackRate;
   split = true;
   $('btn-audio').disabled = false;
@@ -304,6 +476,22 @@ async function playNative(position = 0) {
   } catch {
     if (id === loadId && audio.paused) video.muted = true;
   }
+}
+
+/** Change la qualité en gardant la position et l'état lecture/pause. */
+function setQuality(toHd, note) {
+  playNative(master().currentTime, { tryHd: toHd, autoplay: wantPlay, note });
+}
+
+/** En 720p, un blocage trop long fait passer cette vidéo en 360p. */
+function watchStall() {
+  clearTimeout(stallTimer);
+  if (!hd) return;
+  stallTimer = setTimeout(() => {
+    if (hd && wantPlay && synced() && !document.hidden) {
+      setQuality(false, 'Connexion trop lente pour le 720p : passage en 360p.');
+    }
+  }, STALL_TIMEOUT);
 }
 
 /** Recale l'image sur le son, sans interrompre le son. */
@@ -364,11 +552,13 @@ video.addEventListener('seeking', () => {
   }
 });
 video.addEventListener('waiting', () => {
+  watchStall();
   if (!synced() || document.hidden || ignoreWaiting) return;
   buffering = true;
   audio.pause();
 });
 video.addEventListener('playing', () => {
+  clearTimeout(stallTimer);
   ignoreWaiting = false;
   if (!synced() || !buffering) return;
   buffering = false;
@@ -380,6 +570,12 @@ video.addEventListener('timeupdate', () => {
   if (!synced() || video.paused || video.seeking || audio.paused || audio.seeking) return;
   if (performance.now() - lastAlign > 5000) alignVideo();
 });
+for (const media of [video, audio]) {
+  media.addEventListener('timeupdate', () => {
+    if (media === master() && !media.paused && performance.now() - lastSave > 5000) saveProgress();
+  });
+  media.addEventListener('pause', () => { if (media === master()) saveProgress(); });
+}
 audio.addEventListener('play', () => { if (split) wantPlay = true; });
 audio.addEventListener('pause', () => {
   // Pause venue d'ailleurs : casque débranché, appel, commandes du mode audio…
@@ -394,6 +590,7 @@ function playEmbed(message = '', position = 0) {
   resetMedia();
   showMode('embed');
   $('btn-audio').disabled = true;
+  $('btn-quality').disabled = true;
   const frame = el('iframe');
   frame.title = current.title;
   frame.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
@@ -403,7 +600,16 @@ function playEmbed(message = '', position = 0) {
   setStatus($('player-status'), message);
 }
 
+/** Affiche titre et auteur (page, onglet, notification). */
+function showInfo() {
+  $('player-title').textContent = current.title;
+  $('player-author').textContent = current.author || '';
+  document.title = `${current.title} – LiteTube`;
+  updateMediaSession();
+}
+
 function openVideo(v, pushHistory = true) {
+  saveProgress();              // position de la vidéo précédente
   // Le bouton « retour » d'Android ferme le lecteur au lieu de quitter l'app.
   if (pushHistory) {
     const url = `?v=${v.id}`;
@@ -412,19 +618,20 @@ function openVideo(v, pushHistory = true) {
   }
   current = v;
   $('player').hidden = false;
-  $('player-title').textContent = v.title;
-  $('player-author').textContent = v.author || '';
-  document.title = `${v.title} – LiteTube`;
   video.poster = thumbnail(v.id, 'hqdefault');
   $('audio-pane').style.backgroundImage = `url("${thumbnail(v.id, 'hqdefault')}")`;
-  updateMediaSession();
+  showInfo();
+  addToHistory(v);
+  updateFavoriteButtons();
+  if (v.unresolved) resolveTitle(v.id);
   window.scrollTo({ top: 0 });
   // Un direct n'a pas de fichier 360p : on va droit au lecteur Invidious.
   if (v.live) playEmbed();
-  else playNative();
+  else playNative(savedPosition(v.id));
 }
 
 function closePlayer() {
+  saveProgress();
   ++loadId;
   current = null;
   wantPlay = false;
@@ -434,6 +641,7 @@ function closePlayer() {
   $('player').hidden = true;
   setStatus($('player-status'), '');
   document.title = 'LiteTube';
+  if (view === 'history') renderLibrary();
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
 }
 
@@ -475,6 +683,7 @@ async function togglePiP() {
    page est masquée, puis de recaler l'image au retour.
    ===================================================================== */
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saveProgress();
   if (!current || !split) return;
   if (document.hidden) {
     // Selon l'appareil, Chrome coupe la vidéo juste avant cet événement :
@@ -557,7 +766,7 @@ function saveSettings(event) {
 /* =====================================================================
    8. ÉVÉNEMENTS ET DÉMARRAGE
    ===================================================================== */
-const openById = (id, push) => openVideo({ id, title: 'Vidéo partagée', author: '' }, push);
+const openById = (id, push) => openVideo({ id, title: 'Vidéo partagée', author: '', unresolved: true }, push);
 
 $('search-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -575,6 +784,19 @@ $('btn-pip').addEventListener('click', togglePiP);
 $('btn-embed').addEventListener('click', () => {
   if (mode === 'embed') playNative();
   else playEmbed('', master().currentTime || 0);
+});
+$('btn-quality').addEventListener('click', () => {
+  store.set('quality', hd ? '360' : '720');
+  setQuality(!hd);
+});
+$('btn-fav').addEventListener('click', () => toggleFavorite(current));
+for (const name of ['search', 'favorites', 'history']) {
+  $(`tab-${name}`).addEventListener('click', () => showView(name));
+}
+$('btn-clear').addEventListener('click', () => {
+  if (!confirm('Effacer tout l\'historique de cet appareil ?')) return;
+  saveList('history', []);
+  renderLibrary();
 });
 $('btn-close').addEventListener('click', () => {
   if (history.state?.id) history.back();   // déclenche popstate, qui ferme le lecteur
