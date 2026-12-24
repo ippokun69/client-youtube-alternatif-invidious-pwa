@@ -27,6 +27,14 @@ const HD_ITAGS = [136, 298];
 const VIDEO_ITAGS = [18];
 const AUDIO_ITAGS = [140, 18];
 
+// Accueil : pays des tendances, durée du cache, thèmes proposés.
+const REGION = 'FR';
+const HOME_CACHE_MS = 30 * 60 * 1000;
+const TOPICS = ['Musique', 'Actualités', 'Sport', 'Jeux vidéo', 'Humour', 'Cuisine', 'Science', 'Documentaire'];
+
+// SponsorBlock (https://sponsor.ajay.app) : types de passages à sauter.
+const SPONSOR_CATEGORIES = ['sponsor', 'selfpromo', 'interaction'];
+
 const $ = (id) => document.getElementById(id);
 const video = $('video');
 const audio = $('audio');
@@ -54,14 +62,14 @@ let instance = store.get('instance') || DEFAULT_INSTANCES[0];
 const instanceOrder = () => [...new Set([instance, ...DEFAULT_INSTANCES])];
 
 /** Télécharge du JSON avec un délai maximal. */
-async function fetchJson(url) {
+async function fetchJson(url, isValid = Array.isArray) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT);
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();          // échoue si l'instance renvoie un captcha HTML
-    if (!Array.isArray(data)) throw new Error('réponse inattendue');
+    if (!isValid(data)) throw new Error('réponse inattendue');
     return data;
   } finally {
     clearTimeout(timer);
@@ -134,12 +142,9 @@ async function search(newQuery, nextPage = 1) {
     if (id !== searchId) return;
     page = nextPage;
     const videos = items.filter((v) =>
-      v.type === 'video' && /^[\w-]{11}$/.test(v.videoId) && !seen.has(v.videoId));
-    videos.forEach((v) => seen.add(v.videoId));
-    $('results').append(...videos.map((v) => createCard({
-      id: v.videoId, title: v.title, author: v.author, live: !!v.liveNow,
-      length: v.lengthSeconds, views: v.viewCount,
-    })));
+      v.type === 'video' && !seen.has(v.videoId)).map(fromApi).filter(Boolean);
+    videos.forEach((v) => seen.add(v.id));
+    $('results').append(...videos.map((v) => createCard(v)));
     $('btn-more').hidden = videos.length === 0;
     setStatus($('search-status'),
       videos.length ? '' : nextPage === 1 ? 'Aucun résultat pour cette recherche.' : 'Fin des résultats.');
@@ -151,6 +156,15 @@ async function search(newQuery, nextPage = 1) {
     $('search-fallback').hidden = false;
     $('btn-more').hidden = nextPage === 1;
   }
+}
+
+/** Convertit une vidéo de l'API vers notre format ; null si elle est invalide. */
+function fromApi(v) {
+  if (!/^[\w-]{11}$/.test(v?.videoId) || !v.title) return null;
+  return {
+    id: v.videoId, title: v.title, author: v.author, authorId: v.authorId,
+    live: !!v.liveNow, length: v.lengthSeconds, views: v.viewCount,
+  };
 }
 
 function formatDuration(s) {
@@ -171,6 +185,7 @@ function el(tag, className, text) {
 }
 
 const HEART = 'M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.4-7 10-7 10z';
+const QUEUE = 'M4 7h11M4 12h11M4 17h6M17 14v6M14 17h6';
 const CROSS = 'M7 7l10 10M17 7L7 17';
 
 function iconButton(path, label) {
@@ -188,8 +203,8 @@ function iconButton(path, label) {
   return btn;
 }
 
-/** Carte d'une vidéo. Dans l'historique, le cœur est remplacé par « retirer ». */
-function createCard(v, inHistory = false) {
+/** Carte d'une vidéo. Si « list » est donné, le cœur devient « retirer de la liste ». */
+function createCard(v, list = '') {
   const wrap = el('div', 'card-wrap');
   const card = el('button', 'card');
   card.type = 'button';
@@ -216,14 +231,15 @@ function createCard(v, inHistory = false) {
     el('span', 'card-meta', [v.author, views].filter(Boolean).join(' · ')),
   );
   card.addEventListener('click', () => openVideo({
-    id: v.id, title: v.title, author: v.author, live: !!v.live, length: v.length,
+    id: v.id, title: v.title, author: v.author, authorId: v.authorId, live: !!v.live, length: v.length,
   }));
 
   let action;
-  if (inHistory) {
-    action = iconButton(CROSS, `Retirer de l'historique : ${v.title}`);
+  if (list) {
+    action = iconButton(CROSS, `Retirer de la liste : ${v.title}`);
     action.addEventListener('click', () => {
-      saveList('history', readList('history').filter((h) => h.id !== v.id));
+      saveList(list, readList(list).filter((x) => x.id !== v.id));
+      updateListButtons();
       renderLibrary();
     });
   } else {
@@ -233,43 +249,70 @@ function createCard(v, inHistory = false) {
     action.addEventListener('click', () => toggleFavorite(v));
   }
   wrap.append(card, action);
+  if (list !== 'queue') {
+    const add = iconButton(QUEUE, `File d'attente : ${v.title}`);
+    add.classList.add('card-queue');
+    add.dataset.queue = v.id;
+    add.setAttribute('aria-pressed', String(readList('queue').some((q) => q.id === v.id)));
+    add.addEventListener('click', () => toggleQueue(v));
+    wrap.append(add);
+  }
   return wrap;
 }
 
 /* =====================================================================
-   3 bis. FAVORIS ET HISTORIQUE
+   3 bis. FAVORIS, HISTORIQUE ET FILE D'ATTENTE
    Tout reste dans le navigateur (localStorage) : rien n'est envoyé ailleurs.
    ===================================================================== */
 const HISTORY_MAX = 200;
-let view = 'search';
+let view = 'home';
 
 const isFavorite = (id) => readList('favorites').some((f) => f.id === id);
+
+/** Champs à conserver d'une vidéo dans une liste. */
+const toEntry = ({ id, title, author, authorId, live, length }) => ({ id, title, author, authorId, live, length });
 
 function toggleFavorite(v) {
   const list = readList('favorites');
   const kept = list.filter((f) => f.id !== v.id);
   if (kept.length === list.length) {
-    kept.unshift({ id: v.id, title: v.title, author: v.author, live: v.live, length: v.length });
+    kept.unshift(toEntry(v));
     // Demande au navigateur de ne pas effacer ces données s'il manque de place.
     navigator.storage?.persist?.().catch(() => {});
   }
   saveList('favorites', kept);
-  updateFavoriteButtons();
+  updateListButtons();
   if (view === 'favorites') renderLibrary();
 }
 
-function updateFavoriteButtons() {
-  const ids = new Set(readList('favorites').map((f) => f.id));
+/** Ajoute à la fin de la file, ou retire si déjà présente. */
+function toggleQueue(v) {
+  const list = readList('queue');
+  const kept = list.filter((q) => q.id !== v.id);
+  if (kept.length === list.length) kept.push(toEntry(v));
+  saveList('queue', kept);
+  updateListButtons();
+  if (view === 'queue') renderLibrary();
+}
+
+/** Met à jour les cœurs, les boutons de file et leur compteur. */
+function updateListButtons() {
+  const favorites = new Set(readList('favorites').map((f) => f.id));
+  const queue = new Set(readList('queue').map((q) => q.id));
   document.querySelectorAll('[data-fav]').forEach((btn) =>
-    btn.setAttribute('aria-pressed', String(ids.has(btn.dataset.fav))));
-  if (current) $('btn-fav').setAttribute('aria-pressed', String(ids.has(current.id)));
+    btn.setAttribute('aria-pressed', String(favorites.has(btn.dataset.fav))));
+  document.querySelectorAll('[data-queue]').forEach((btn) =>
+    btn.setAttribute('aria-pressed', String(queue.has(btn.dataset.queue))));
+  if (current) $('btn-fav').setAttribute('aria-pressed', String(favorites.has(current.id)));
+  $('tab-queue').textContent = queue.size ? `File (${queue.size})` : 'File';
+  $('btn-next').disabled = !queue.size;
 }
 
 /** Place la vidéo en tête de l'historique en gardant sa position. */
 function addToHistory(v) {
   const list = readList('history');
   const old = list.find((h) => h.id === v.id);
-  const entry = { id: v.id, title: v.title, author: v.author, live: v.live, length: v.length || old?.length, pos: old?.pos || 0 };
+  const entry = { ...toEntry(v), length: v.length || old?.length, pos: old?.pos || 0 };
   saveList('history', [entry, ...list.filter((h) => h.id !== v.id)].slice(0, HISTORY_MAX));
 }
 
@@ -291,23 +334,34 @@ function saveProgress() {
   lastSave = performance.now();
 }
 
+const VIEWS = ['home', 'search', 'favorites', 'history', 'queue'];
+
 function showView(next) {
   view = next;
-  for (const name of ['search', 'favorites', 'history']) {
+  for (const name of VIEWS) {
     $(`tab-${name}`).setAttribute('aria-pressed', String(name === next));
   }
+  $('home-view').hidden = next !== 'home';
   $('search-view').hidden = next !== 'search';
-  $('library-view').hidden = next === 'search';
+  $('library-view').hidden = next === 'home' || next === 'search';
   renderLibrary();
+  if (next === 'home') renderHome();
 }
 
+const EMPTY_TEXT = {
+  favorites: 'Aucun favori. Touchez le cœur d\'une vidéo pour la garder ici.',
+  history: 'Les vidéos que vous regardez apparaîtront ici, avec la reprise là où vous étiez.',
+  queue: 'La file est vide. Touchez le bouton en haut d\'une miniature pour y ajouter une vidéo : elles s\'enchaîneront toutes seules.',
+};
+
 function renderLibrary() {
-  const list = view === 'search' ? [] : readList(view);
-  $('library').replaceChildren(...list.map((v) => createCard(v, view === 'history')));
-  $('btn-clear').hidden = view !== 'history' || !list.length;
-  setStatus($('library-status'), list.length ? '' : view === 'favorites'
-    ? 'Aucun favori. Touchez le cœur d\'une vidéo pour la garder ici.'
-    : 'Les vidéos que vous regardez apparaîtront ici, avec la reprise là où vous étiez.');
+  const list = view in EMPTY_TEXT ? readList(view) : [];
+  const removable = view === 'favorites' ? '' : view;
+  $('library').replaceChildren(...list.map((v) => createCard(v, removable)));
+  $('btn-play-queue').hidden = view !== 'queue' || !list.length;
+  $('btn-clear').hidden = view === 'favorites' || !list.length;
+  $('btn-clear').textContent = view === 'queue' ? 'Vider la file' : 'Effacer l\'historique';
+  setStatus($('library-status'), list.length ? '' : EMPTY_TEXT[view] || '');
 }
 
 /** Retrouve le titre d'une vidéo ouverte par lien. */
@@ -315,8 +369,8 @@ async function resolveTitle(id) {
   try {
     const found = (await api(`/search?q=${id}&type=video`)).find((v) => v.videoId === id);
     if (!found) return;
-    const info = { title: found.title, author: found.author, length: found.lengthSeconds };
-    for (const key of ['favorites', 'history']) {
+    const info = { title: found.title, author: found.author, authorId: found.authorId, length: found.lengthSeconds };
+    for (const key of ['favorites', 'history', 'queue']) {
       const list = readList(key);
       const entry = list.find((v) => v.id === id);
       if (entry) { Object.assign(entry, info); saveList(key, list); }
@@ -327,6 +381,104 @@ async function resolveTitle(id) {
     history.replaceState({ ...current }, '');
     showInfo();
   } catch { /* le titre provisoire reste affiché */ }
+}
+
+/* =====================================================================
+   3 ter. ACCUEIL
+   - « Reprendre » : vidéos commencées (historique local) ;
+   - « Nouveautés » : chaînes que vous regardez ou aimez le plus ;
+   - « À la une » : vidéos populaires de l'instance, sinon tendances,
+     sinon une recherche sur un thème, car les instances désactivent
+     souvent les deux premières listes.
+   ===================================================================== */
+let homeLoading = false;
+
+const instanceJson = (path, isValid) => fetchJson(`${instance}/api/v1${path}`, isValid);
+
+function uniqueVideos(items, max) {
+  const map = new Map();
+  for (const item of items) {
+    const v = fromApi(item);
+    if (v && !map.has(v.id)) map.set(v.id, v);
+  }
+  return [...map.values()].slice(0, max);
+}
+
+async function loadHighlights() {
+  for (const [title, path] of [['À la une', '/popular'], ['Tendances', `/trending?region=${REGION}`]]) {
+    try {
+      const videos = uniqueVideos(await instanceJson(path), 24);
+      if (videos.length >= 4) return { title, videos };
+    } catch (err) { console.warn(`[accueil] ${path} : ${err.message}`); }
+  }
+  const topic = TOPICS[new Date().getDate() % TOPICS.length];   // un thème par jour
+  const items = await api(`/search?q=${encodeURIComponent(topic)}&type=video&date=week`);
+  return { title: `À découvrir : ${topic}`, videos: uniqueVideos(items, 24) };
+}
+
+/** Chaînes les plus présentes dans les favoris et l'historique. */
+function topChannels(max = 4) {
+  const score = new Map();
+  for (const [key, weight] of [['favorites', 2], ['history', 1]]) {
+    for (const v of readList(key)) {
+      if (/^UC[\w-]{22}$/.test(v.authorId)) score.set(v.authorId, (score.get(v.authorId) || 0) + weight);
+    }
+  }
+  return [...score].sort((a, b) => b[1] - a[1]).slice(0, max).map(([id]) => id);
+}
+
+async function loadNews() {
+  const answers = await Promise.allSettled(topChannels().map((id) =>
+    instanceJson(`/channels/${id}/latest`, (d) => Array.isArray(d?.videos))));
+  const items = answers.flatMap((a) => (a.status === 'fulfilled' ? a.value.videos.slice(0, 5) : []));
+  items.sort((a, b) => (b.published || 0) - (a.published || 0));
+  return uniqueVideos(items, 12);
+}
+
+function readHomeCache() {
+  try {
+    const cache = JSON.parse(store.get('home'));
+    return Array.isArray(cache?.highlights?.videos) && Array.isArray(cache.news) ? cache : null;
+  } catch { return null; }
+}
+
+function paintHome(cache) {
+  const resume = readList('history').filter((v) => savedPosition(v.id) > 0).slice(0, 10);
+  const watched = new Set(readList('history').map((v) => v.id));
+  const news = (cache?.news || []).filter((v) => !watched.has(v.id));
+  const fill = (name, videos) => {
+    $(`home-${name}`).hidden = !videos.length;
+    $(`home-${name}-list`).replaceChildren(...videos.map((v) => createCard(v)));
+  };
+  fill('resume', resume);
+  fill('news', news);
+  fill('top', cache?.highlights.videos || []);
+  $('home-top-title').textContent = cache?.highlights.title || '';
+}
+
+/** Affiche tout de suite ce qu'on a en cache, puis rafraîchit si besoin. */
+async function renderHome(force = false) {
+  const cache = readHomeCache();
+  paintHome(cache);
+  $('home-retry').hidden = true;
+  const age = Date.now() - (cache?.at || 0);
+  if (homeLoading || (!force && age >= 0 && age < HOME_CACHE_MS)) return;
+  homeLoading = true;
+  setStatus($('home-status'), cache ? '' : 'Chargement de l\'accueil…');
+  try {
+    const [highlights, news] = await Promise.all([loadHighlights(), loadNews()]);
+    const fresh = { at: Date.now(), highlights, news };
+    if (highlights.videos.length) store.set('home', JSON.stringify(fresh));   // un accueil vide n'est pas gardé
+    if (view === 'home') paintHome(fresh);
+    setStatus($('home-status'), highlights.videos.length ? '' : 'Rien à afficher pour le moment.');
+  } catch {
+    if (!cache) {
+      setStatus($('home-status'), 'Aucune instance ne répond. Vérifiez la connexion ou changez d\'instance dans les réglages.', true);
+      $('home-retry').hidden = false;
+    }
+  } finally {
+    homeLoading = false;
+  }
 }
 
 /* =====================================================================
@@ -352,6 +504,8 @@ let ignoreWaiting = false;     // l'image se recale : ne pas couper le son
 let hd = false;                // l'image affichée est-elle en 720p ?
 let positionReady = false;     // vrai quand la position de lecture est fiable
 let stallTimer = 0;
+let audioOnly = false;         // seul le son est chargé (enchaînement en arrière-plan)
+let backToVideo = false;       // recharger l'image quand la page redevient visible
 let lastPause = -Infinity;
 let lastAlign = -Infinity;
 
@@ -421,6 +575,8 @@ function resetMedia() {
   clearTimeout(stallTimer);
   positionReady = false;
   hd = false;
+  audioOnly = false;
+  backToVideo = false;
   split = false;
   buffering = false;
   ignoreWaiting = false;
@@ -478,6 +634,39 @@ async function playNative(position = 0, { tryHd = wantsHd(), autoplay = true, no
   }
 }
 
+/**
+ * Lance seulement le son. Sert à enchaîner la file écran éteint, où charger
+ * l'image serait inutile et retarderait le son.
+ */
+async function playAudioOnly(position, returnToVideo) {
+  const id = ++loadId;
+  clearTimeout(stallTimer);
+  split = false;               // d'abord : les événements de l'ancienne vidéo sont ignorés
+  positionReady = false;
+  buffering = false;
+  ignoreWaiting = false;
+  hd = false;
+  unload(video);
+  wantPlay = true;
+  audioOnly = true;
+  backToVideo = returnToVideo;
+  showMode('audio');
+  $('btn-audio').disabled = true;
+  $('btn-quality').disabled = true;
+  setStatus($('player-status'), 'Chargement…');
+  // On remplace la source sans vider <audio> : la notification Android reste.
+  const ok = await loadFirst(audio, AUDIO_ITAGS, id);
+  if (id !== loadId) return;
+  if (!ok) { playNative(position); return; }
+  if (position > 0) audio.currentTime = position;
+  audio.playbackRate = video.playbackRate;
+  split = true;
+  positionReady = true;
+  $('btn-audio').disabled = false;
+  setStatus($('player-status'), '');
+  if (wantPlay) audio.play().catch(() => {});
+}
+
 /** Change la qualité en gardant la position et l'état lecture/pause. */
 function setQuality(toHd, note) {
   playNative(master().currentTime, { tryHd: toHd, autoplay: wantPlay, note });
@@ -504,6 +693,10 @@ function alignVideo() {
 
 function setAudioMode(on) {
   if (!split) return;
+  if (!on && audioOnly) {      // l'image n'a jamais été chargée
+    playNative(audio.currentTime, { autoplay: wantPlay });
+    return;
+  }
   if (on) {
     if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
     showMode('audio');         // avant pause() : la pause de l'image n'arrête pas le son
@@ -537,11 +730,17 @@ const synced = () => split && mode === 'video';
 
 video.addEventListener('play', () => {
   wantPlay = true;
-  if (synced() && audio.paused && !audio.ended) audio.play().catch(() => {});
+  if (!synced() || !audio.paused) return;
+  if (audio.ended) {           // relecture après la fin
+    if (video.currentTime > video.duration - 1) video.currentTime = 0;
+    audio.currentTime = video.currentTime;
+  }
+  audio.play().catch(() => {});
 });
 video.addEventListener('pause', () => {
   // Page masquée : c'est Chrome qui coupe l'image, le son doit continuer.
-  if (mode !== 'video' || document.hidden || !video.paused) return;
+  // Image terminée un peu avant le son : on laisse le son aller au bout.
+  if (mode !== 'video' || document.hidden || !video.paused || (split && video.ended)) return;
   wantPlay = false;
   lastPause = performance.now();
   if (split) audio.pause();
@@ -576,6 +775,8 @@ for (const media of [video, audio]) {
   });
   media.addEventListener('pause', () => { if (media === master()) saveProgress(); });
 }
+video.addEventListener('ended', () => { if (!split && mode === 'video') onEnded(); });
+audio.addEventListener('ended', () => { if (split) onEnded(); });
 audio.addEventListener('play', () => { if (split) wantPlay = true; });
 audio.addEventListener('pause', () => {
   // Pause venue d'ailleurs : casque débranché, appel, commandes du mode audio…
@@ -608,7 +809,8 @@ function showInfo() {
   updateMediaSession();
 }
 
-function openVideo(v, pushHistory = true) {
+function openVideo(v, pushHistory = true, { auto = false } = {}) {
+  const keepAudio = auto && mode === 'audio' && !backToVideo;   // l'utilisateur était en mode audio
   saveProgress();              // position de la vidéo précédente
   // Le bouton « retour » d'Android ferme le lecteur au lieu de quitter l'app.
   if (pushHistory) {
@@ -622,11 +824,16 @@ function openVideo(v, pushHistory = true) {
   $('audio-pane').style.backgroundImage = `url("${thumbnail(v.id, 'hqdefault')}")`;
   showInfo();
   addToHistory(v);
-  updateFavoriteButtons();
+  // Une vidéo lancée quitte la file.
+  saveList('queue', readList('queue').filter((q) => q.id !== v.id));
+  updateListButtons();
+  if (view === 'queue') renderLibrary();
+  loadSponsors(v.id);
   if (v.unresolved) resolveTitle(v.id);
-  window.scrollTo({ top: 0 });
+  if (!auto) window.scrollTo({ top: 0 });
   // Un direct n'a pas de fichier 360p : on va droit au lecteur Invidious.
   if (v.live) playEmbed();
+  else if (keepAudio || (auto && document.hidden)) playAudioOnly(savedPosition(v.id), !keepAudio);
   else playNative(savedPosition(v.id));
 }
 
@@ -641,9 +848,111 @@ function closePlayer() {
   $('player').hidden = true;
   setStatus($('player-status'), '');
   document.title = 'LiteTube';
-  if (view === 'history') renderLibrary();
+  setSleep('');
+  sponsors = [];
+  $('btn-unskip').hidden = true;
+  if (view === 'home') paintHome(readHomeCache());
+  else renderLibrary();
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
 }
+
+/* =====================================================================
+   4 bis. ENCHAÎNEMENT, MINUTERIE ET SEGMENTS SPONSORISÉS
+   ===================================================================== */
+function playNext() {
+  const next = readList('queue')[0];
+  if (next) openVideo(next, true, { auto: true });
+}
+
+function onEnded() {
+  wantPlay = false;
+  video.pause();
+  saveProgress();
+  if (sleep === 'end') setSleep('');
+  else playNext();
+}
+
+/* --- Minuterie : '' (inactive), 'end' (fin de la vidéo) ou un nombre de minutes --- */
+let sleep = '';
+let sleepAt = 0;
+
+function setSleep(value) {
+  sleep = value;
+  sleepAt = Number(value) ? Date.now() + Number(value) * 60000 : 0;
+  $('sleep').value = value;
+  $('sleep').classList.toggle('on', !!value);
+  $('sleep').options[0].textContent = value ? 'Annuler la minuterie' : 'Minuterie';
+  updateSleepLabel();
+}
+
+function updateSleepLabel() {
+  for (const option of $('sleep').options) {
+    const minutes = Number(option.value);
+    if (minutes) {
+      option.textContent = option.value === sleep
+        ? `Arrêt dans ${Math.max(1, Math.ceil((sleepAt - Date.now()) / 60000))} min` : `${minutes} minutes`;
+    }
+  }
+}
+
+function checkSleep() {
+  if (!sleepAt) return;
+  if (Date.now() < sleepAt) { updateSleepLabel(); return; }
+  setSleep('');
+  if (mode === 'embed') { $('btn-close').click(); return; }   // un iframe ne se met pas en pause
+  pauseAll();
+  setStatus($('player-status'), 'Lecture arrêtée par la minuterie.');
+}
+// Les événements de lecture continuent écran éteint, contrairement aux
+// minuteurs que Chrome peut ralentir : on vérifie des deux façons.
+setInterval(checkSleep, 5000);
+audio.addEventListener('timeupdate', checkSleep);
+video.addEventListener('timeupdate', checkSleep);
+
+/* --- SponsorBlock : passages signalés par la communauté --- */
+let sponsors = [];
+let lastSkip = null;
+let unskipTimer = 0;
+const wantsSponsorSkip = () => store.get('sponsorblock') !== 'off';
+
+async function loadSponsors(id) {
+  sponsors = [];
+  lastSkip = null;
+  $('btn-unskip').hidden = true;
+  if (!wantsSponsorSkip() || !crypto.subtle) return;
+  try {
+    // Seuls 4 caractères de l'empreinte partent : le service ne sait pas
+    // exactement quelle vidéo vous regardez.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+    const prefix = [...new Uint8Array(digest)].slice(0, 2).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const categories = encodeURIComponent(JSON.stringify(SPONSOR_CATEGORIES));
+    const data = await fetchJson(`https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${categories}`);
+    if (current?.id !== id) return;
+    const found = data.find((x) => x.videoID === id)?.segments || [];
+    sponsors = found
+      .filter((x) => !x.actionType || x.actionType === 'skip')
+      .map((x) => ({ start: x.segment[0], end: x.segment[1], done: false }))
+      .filter((x) => x.end - x.start > 1);
+  } catch { /* aucun segment connu (404) ou service injoignable */ }
+}
+
+function skipSponsors() {
+  if (!sponsors.length || !positionReady || mode === 'embed') return;
+  const media = master();
+  if (media.paused || media.seeking) return;
+  const t = media.currentTime;
+  const hit = sponsors.find((x) => !x.done && t >= x.start && t < x.end - 0.5);
+  if (!hit) return;
+  hit.done = true;             // une seule fois : on peut revenir le regarder
+  lastSkip = { from: t };
+  media.currentTime = Math.min(hit.end, media.duration || hit.end);
+  if (synced()) alignVideo();
+  $('btn-unskip').hidden = false;
+  clearTimeout(unskipTimer);
+  unskipTimer = setTimeout(() => { $('btn-unskip').hidden = true; }, 8000);
+}
+audio.addEventListener('timeupdate', () => { if (split) skipSponsors(); });
+video.addEventListener('timeupdate', () => { if (!split) skipSponsors(); });
 
 /* =====================================================================
    5. PICTURE-IN-PICTURE
@@ -691,6 +1000,8 @@ document.addEventListener('visibilitychange', () => {
     if (performance.now() - lastPause < 300) wantPlay = true;
     buffering = false;
     if (wantPlay && audio.paused && !audio.ended) audio.play().catch(() => {});
+  } else if (backToVideo) {
+    playNative(audio.currentTime, { autoplay: wantPlay });
   } else if (mode === 'video') {
     alignVideo();
     if (wantPlay) video.play().catch(() => {});
@@ -723,6 +1034,7 @@ if ('mediaSession' in navigator) {
     seekbackward: (d) => seekBy(-(d.seekOffset || 10)),
     seekforward: (d) => seekBy(d.seekOffset || 10),
     seekto: (d) => seekTo(d.seekTime),
+    nexttrack: playNext,
   };
   for (const [action, handler] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* action non gérée */ }
@@ -736,6 +1048,7 @@ function openSettings() {
   $('instance-select').replaceChildren(...DEFAULT_INSTANCES.map((url) =>
     new Option(new URL(url).host, url, false, url === instance)));
   $('instance-custom').value = DEFAULT_INSTANCES.includes(instance) ? '' : instance;
+  $('setting-sponsor').checked = wantsSponsorSkip();
   setStatus($('settings-error'), '', true);
   $('settings').showModal();
 }
@@ -757,8 +1070,12 @@ function saveSettings(event) {
       return;
     }
   }
-  instance = next;
+  store.set('sponsorblock', $('setting-sponsor').checked ? 'on' : 'off');
+  if (current) loadSponsors(current.id);
   store.set('instance', next);
+  if (next === instance) return;
+  instance = next;
+  if (view === 'home') renderHome(true);
   // Relance la vidéo en cours avec la nouvelle instance.
   if (current) openVideo(current, false);
 }
@@ -790,14 +1107,30 @@ $('btn-quality').addEventListener('click', () => {
   setQuality(!hd);
 });
 $('btn-fav').addEventListener('click', () => toggleFavorite(current));
-for (const name of ['search', 'favorites', 'history']) {
+for (const name of VIEWS) {
   $(`tab-${name}`).addEventListener('click', () => showView(name));
 }
 $('btn-clear').addEventListener('click', () => {
-  if (!confirm('Effacer tout l\'historique de cet appareil ?')) return;
-  saveList('history', []);
+  if (view === 'history' && !confirm('Effacer tout l\'historique de cet appareil ?')) return;
+  saveList(view, []);
+  updateListButtons();
   renderLibrary();
 });
+$('btn-play-queue').addEventListener('click', () => openVideo(readList('queue')[0]));
+$('btn-next').addEventListener('click', playNext);
+$('sleep').addEventListener('change', (e) => setSleep(e.target.value));
+$('btn-unskip').addEventListener('click', () => {
+  if (lastSkip) master().currentTime = lastSkip.from;
+  if (synced()) alignVideo();
+  $('btn-unskip').hidden = true;
+});
+$('home-retry').addEventListener('click', () => renderHome(true));
+$('topics').append(...TOPICS.map((topic) => {
+  const btn = el('button', 'btn', topic);
+  btn.type = 'button';
+  btn.addEventListener('click', () => { $('search-input').value = topic; search(topic); });
+  return btn;
+}));
 $('btn-close').addEventListener('click', () => {
   if (history.state?.id) history.back();   // déclenche popstate, qui ferme le lecteur
   else { closePlayer(); history.replaceState(null, '', location.pathname); }
@@ -810,6 +1143,9 @@ window.addEventListener('popstate', (e) => {
 $('settings-open').addEventListener('click', openSettings);
 $('settings-cancel').addEventListener('click', () => $('settings').close());
 $('settings-form').addEventListener('submit', saveSettings);
+
+updateListButtons();
+showView('home');
 
 // Ouverture par lien (?v=ID) ou via « Partager » depuis une autre app Android.
 {

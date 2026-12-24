@@ -80,15 +80,33 @@ input, select {
 
 /* ===== Onglets ===== */
 .tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
   max-width: 1400px;
   margin: 0 auto;
-  padding: 0 16px 16px;
+  padding: 0 12px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.tabs .btn { padding: 0 8px; background: none; color: var(--muted); }
+.tabs .btn { padding: 0 6px; background: none; color: var(--muted); font-size: .875rem; }
 .tabs .btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+
+/* ===== Accueil ===== */
+#home-view h2 { margin: 24px 0 12px; font-size: 1.15rem; }
+.row {
+  display: flex;
+  gap: 12px;
+  margin: 0 -16px;
+  padding: 0 16px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scroll-padding: 16px;
+  scrollbar-width: none;
+}
+.row > * { flex: none; scroll-snap-align: start; }
+.row .card-wrap { width: min(260px, 70vw); }
+.topics { gap: 8px; }
 
 /* ===== Lecteur ===== */
 .player { max-width: 960px; margin: 0 auto 24px; }
@@ -121,6 +139,10 @@ video::-webkit-media-controls-volume-control-container { display: none !importan
 .player-info { padding: 14px 0; }
 .player-info h1 { font-size: 1.15rem; line-height: 1.3; overflow-wrap: anywhere; }
 .player-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+select.btn { width: 100%; appearance: none; border: 0; text-align: center; text-align-last: center; }
+select.btn.on { background: var(--accent); color: var(--on-accent); }
+select.btn option { background: var(--surface); color: var(--text); }
 
 /* ===== Messages ===== */
 .status { padding: 12px 0; color: var(--muted); }
@@ -167,6 +189,9 @@ video::-webkit-media-controls-volume-control-container { display: none !importan
 .card-action { position: absolute; right: 0; bottom: 0; background: none; color: var(--muted); }
 .card-action[aria-pressed="true"] { background: none; color: var(--accent); }
 .card-action[aria-pressed="true"] svg { fill: currentColor; }
+.card-queue { top: 4px; right: 4px; bottom: auto; background: rgb(0 0 0 / .72); color: #fff; }
+.card-action.card-queue[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.btn-unskip { display: flex; margin: 12px 0 0 auto; }
 .btn-clear { margin-bottom: 16px; }
 .card-title {
   display: -webkit-box;
@@ -194,15 +219,20 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 dialog h2 { font-size: 1.15rem; }
 dialog label { display: block; margin: 16px 0 6px; color: var(--muted); }
 dialog input, dialog select { background: var(--bg); }
+dialog .check { display: flex; align-items: center; gap: 12px; min-height: var(--tap); color: var(--text); }
+.check input { width: 22px; min-height: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
 /* ===== Écrans plus larges ===== */
 @media (min-width: 560px) {
-  .tabs { display: flex; }
-  .tabs .btn { padding: 0 16px; }
+  .tabs { justify-content: flex-start; padding: 0 16px 16px; }
+  .tabs .btn { padding: 0 16px; font-size: 1rem; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
   .player-actions { display: flex; flex-wrap: wrap; }
+  .player-actions select.btn { width: auto; }
 }
 @media (min-width: 992px) {
+  .featured .card-wrap:first-child { grid-column: span 2; grid-row: span 2; }   /* vidéo vedette */
+  .featured .card-wrap:first-child .card-title { font-size: 1.35rem; }
   .stage { margin: 0; border-radius: var(--radius); }
 }

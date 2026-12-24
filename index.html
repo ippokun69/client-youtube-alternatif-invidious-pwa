@@ -32,9 +32,11 @@
   </header>
 
   <nav class="tabs" aria-label="Sections">
-    <button id="tab-search" class="btn" type="button" aria-pressed="true">Recherche</button>
+    <button id="tab-home" class="btn" type="button" aria-pressed="true">Accueil</button>
+    <button id="tab-search" class="btn" type="button" aria-pressed="false">Recherche</button>
     <button id="tab-favorites" class="btn" type="button" aria-pressed="false">Favoris</button>
     <button id="tab-history" class="btn" type="button" aria-pressed="false">Historique</button>
+    <button id="tab-queue" class="btn" type="button" aria-pressed="false">File</button>
   </nav>
 
   <main>
@@ -51,6 +53,8 @@
         <div id="embed-pane" class="embed-pane" hidden></div>
       </div>
 
+      <button id="btn-unskip" class="btn btn-unskip" type="button" hidden>Sponsor passé. Revenir</button>
+
       <div class="player-info">
         <h1 id="player-title"></h1>
         <p id="player-author" class="muted"></p>
@@ -61,14 +65,42 @@
         <button id="btn-pip" class="btn" type="button">Fenêtre flottante</button>
         <button id="btn-fav" class="btn" type="button" aria-pressed="false">Favori</button>
         <button id="btn-quality" class="btn" type="button">Qualité : 720p</button>
+        <button id="btn-next" class="btn" type="button" disabled>Vidéo suivante</button>
+        <select id="sleep" class="btn" aria-label="Minuterie de sommeil">
+          <option value="">Minuterie</option>
+          <option value="15">15 minutes</option>
+          <option value="30">30 minutes</option>
+          <option value="45">45 minutes</option>
+          <option value="60">60 minutes</option>
+          <option value="end">Fin de la vidéo</option>
+        </select>
         <button id="btn-embed" class="btn" type="button" aria-pressed="false">Lecteur Invidious</button>
         <button id="btn-close" class="btn" type="button">Fermer</button>
       </div>
       <p id="player-status" class="status" role="status"></p>
     </section>
 
+    <!-- ===== Accueil ===== -->
+    <section id="home-view" aria-label="Accueil">
+      <div id="topics" class="row topics" role="group" aria-label="Thèmes"></div>
+      <p id="home-status" class="status" role="status"></p>
+      <button id="home-retry" class="btn" type="button" hidden>Réessayer</button>
+      <div id="home-resume" hidden>
+        <h2>Reprendre</h2>
+        <div id="home-resume-list" class="row"></div>
+      </div>
+      <div id="home-news" hidden>
+        <h2>Nouveautés de vos chaînes</h2>
+        <div id="home-news-list" class="row"></div>
+      </div>
+      <div id="home-top" hidden>
+        <h2 id="home-top-title"></h2>
+        <div id="home-top-list" class="grid featured"></div>
+      </div>
+    </section>
+
     <!-- ===== Résultats ===== -->
-    <section id="search-view" aria-label="Recherche">
+    <section id="search-view" aria-label="Recherche" hidden>
     <p id="search-status" class="status" role="status">Cherchez une vidéo, ou collez un lien YouTube pour la lire directement.</p>
     <a id="search-fallback" class="btn" target="_blank" rel="noopener noreferrer" hidden>Chercher sur le site de l'instance</a>
     <div id="results" class="grid"></div>
@@ -78,6 +110,7 @@
     <!-- ===== Favoris et historique (enregistrés sur l'appareil) ===== -->
     <section id="library-view" aria-label="Bibliothèque" hidden>
       <p id="library-status" class="status" role="status"></p>
+      <button id="btn-play-queue" class="btn btn-primary btn-clear" type="button" hidden>Lire la file</button>
       <button id="btn-clear" class="btn btn-clear" type="button" hidden>Effacer l'historique</button>
       <div id="library" class="grid"></div>
     </section>
@@ -86,11 +119,12 @@
   <!-- ===== Réglages ===== -->
   <dialog id="settings" aria-labelledby="settings-title">
     <form id="settings-form" method="dialog">
-      <h2 id="settings-title">Instance Invidious</h2>
-      <label for="instance-select">Instance préférée</label>
+      <h2 id="settings-title">Réglages</h2>
+      <label for="instance-select">Instance Invidious</label>
       <select id="instance-select"></select>
       <label for="instance-custom">Ou votre propre instance</label>
       <input id="instance-custom" type="url" placeholder="https://invidious.exemple.fr" autocomplete="off">
+      <label class="check"><input id="setting-sponsor" type="checkbox"> Passer les segments sponsorisés</label>
       <p id="settings-error" class="status error" role="alert"></p>
       <div class="dialog-actions">
         <button id="settings-cancel" class="btn" type="button">Annuler</button>
