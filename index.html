@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>LiteTube</title>
+  <meta name="description" content="Client vidéo léger basé sur Invidious">
+  <meta name="theme-color" content="#101312">
+  <!-- N'envoie pas l'adresse de votre site aux instances Invidious -->
+  <meta name="referrer" content="no-referrer">
+
+  <!-- Chemins relatifs : fonctionne aussi dans un sous-dossier (GitHub Pages) -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+
+  <!-- ===== Recherche ===== -->
+  <header class="topbar">
+    <form id="search-form" class="search" role="search">
+      <input id="search-input" type="search" name="q" enterkeyhint="search"
+             placeholder="Rechercher ou coller un lien" autocomplete="off"
+             aria-label="Rechercher une vidéo ou coller un lien YouTube">
+      <button type="submit" class="btn btn-primary">Chercher</button>
+    </form>
+    <button id="settings-open" class="btn btn-icon" type="button" aria-label="Réglages">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <!-- ===== Lecteur (masqué tant qu'aucune vidéo n'est choisie) ===== -->
+    <section id="player" class="player" aria-label="Lecteur" hidden>
+      <div id="stage" class="stage">
+        <!-- 1. Lecteur natif : le seul qui permette PiP et arrière-plan -->
+        <video id="video" controls playsinline preload="auto"></video>
+        <!-- 2. Mode audio : Android ne coupe pas un élément <audio> écran éteint -->
+        <div id="audio-pane" class="audio-pane" hidden>
+          <audio id="audio" controls preload="none"></audio>
+        </div>
+        <!-- 3. Secours : l'iframe Invidious est insérée ici par script.js -->
+        <div id="embed-pane" class="embed-pane" hidden></div>
+      </div>
+
+      <div class="player-info">
+        <h1 id="player-title"></h1>
+        <p id="player-author" class="muted"></p>
+      </div>
+
+      <div class="player-actions">
+        <button id="btn-audio" class="btn" type="button" aria-pressed="false">Mode audio</button>
+        <button id="btn-pip" class="btn" type="button">Fenêtre flottante</button>
+        <button id="btn-embed" class="btn" type="button" aria-pressed="false">Lecteur Invidious</button>
+        <button id="btn-close" class="btn" type="button">Fermer</button>
+      </div>
+      <p id="player-status" class="status" role="status"></p>
+    </section>
+
+    <!-- ===== Résultats ===== -->
+    <p id="search-status" class="status" role="status">Cherchez une vidéo, ou collez un lien YouTube pour la lire directement.</p>
+    <a id="search-fallback" class="btn" target="_blank" rel="noopener noreferrer" hidden>Chercher sur le site de l'instance</a>
+    <div id="results" class="grid"></div>
+    <button id="btn-more" class="btn btn-more" type="button" hidden>Plus de résultats</button>
+  </main>
+
+  <!-- ===== Réglages ===== -->
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <h2 id="settings-title">Instance Invidious</h2>
+      <label for="instance-select">Instance préférée</label>
+      <select id="instance-select"></select>
+      <label for="instance-custom">Ou votre propre instance</label>
+      <input id="instance-custom" type="url" placeholder="https://invidious.exemple.fr" autocomplete="off">
+      <p id="settings-error" class="status error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="settings-cancel" class="btn" type="button">Annuler</button>
+        <button class="btn btn-primary" type="submit">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
